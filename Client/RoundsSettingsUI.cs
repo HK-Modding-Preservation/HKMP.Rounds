@@ -69,6 +69,7 @@ namespace HKMP.Rounds.Client
             new List<FrameDecorationLayout>();
         private readonly List<BenchLocation> _knownBenches = new List<BenchLocation>();
         private readonly List<BenchOptionRow> _benchOptionRows = new List<BenchOptionRow>();
+        private RectTransform _benchOptionsContainer;
         private readonly Dictionary<string, string> _numericInputDrafts =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, bool> _collapsedSections =
@@ -83,10 +84,9 @@ namespace HKMP.Rounds.Client
         private static Sprite _boundChainIcon;
         private static Sprite _unboundChainIcon;
         private static Sprite _benchSearchIcon;
+        private static Sprite _roundedBenchButtonSprite;
         private static Font _questionMarkFont;
         private static Font _uiFont;
-        private static readonly Dictionary<string, Sprite> HelpImageCache =
-            new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
         private IClientApi _clientApi;
         private GlobalSettingsStore _settings;
         private ClientNetManager _network;
@@ -133,7 +133,10 @@ namespace HKMP.Rounds.Client
         private string _helpReadmeError;
         private bool _helpReadmeLoading;
         private int _helpReadmeRequestId;
-
+        private int _helpImageRequestId;
+        private readonly List<WWW> _helpImageRequests = new List<WWW>();
+        private readonly List<Sprite> _helpImageSprites = new List<Sprite>();
+        private readonly List<Texture2D> _helpImageTextures = new List<Texture2D>();
         private Vector3 _windowBaseScale = Vector3.one;
         private Vector2 _lastResponsiveWindowSize;
         private Coroutine _showBuildSequence;
@@ -1012,7 +1015,7 @@ namespace HKMP.Rounds.Client
             _helpContentRoot.sizeDelta = Vector2.zero;
             VerticalLayoutGroup layout = contentObject.AddComponent<VerticalLayoutGroup>();
             layout.padding = new RectOffset(10, 10, 10, 10);
-            layout.spacing = 8f;
+            layout.spacing = 3f;
             layout.childAlignment = TextAnchor.UpperLeft;
             layout.childControlWidth = true;
             layout.childControlHeight = false;
@@ -1099,6 +1102,8 @@ namespace HKMP.Rounds.Client
 
         private void ClearHelpContent()
         {
+            _helpImageRequestId++;
+            ReleaseHelpImageAssets();
             if (_helpContentRoot == null)
             {
                 return;
@@ -1197,15 +1202,16 @@ namespace HKMP.Rounds.Client
                 .Replace('\r', '\n');
             string[] lines = normalized.Split('\n');
             List<string> selectedLines = SelectHelpReadmeLines(lines);
-
             bool insideCodeBlock = false;
             List<string> codeLines = new List<string>();
+            List<string> paragraphLines = new List<string>();
             for (int i = 0; i < selectedLines.Count; i++)
             {
                 string line = selectedLines[i] ?? string.Empty;
                 string trimmed = line.TrimStart();
                 if (trimmed.StartsWith("```", StringComparison.Ordinal))
                 {
+                    FlushHelpParagraph(paragraphLines);
                     if (insideCodeBlock)
                     {
                         AddHelpCodeBlock(codeLines);
@@ -1223,11 +1229,20 @@ namespace HKMP.Rounds.Client
                 {
                     codeLines.Add(line);
                 }
-                else
+                else if (string.IsNullOrWhiteSpace(line))
                 {
+                    FlushHelpParagraph(paragraphLines);
+                }
+                else if (IsHelpBlockLine(trimmed))
+                {
+                    FlushHelpParagraph(paragraphLines);
                     AddHelpMarkdownLine(line
                         .Replace("F6", "{MENU_KEY}")
                         .Replace("Alpha2", "{STATS_KEY}"));
+                }
+                else
+                {
+                    paragraphLines.Add(line.Trim());
                 }
             }
 
@@ -1235,6 +1250,33 @@ namespace HKMP.Rounds.Client
             {
                 AddHelpCodeBlock(codeLines);
             }
+            FlushHelpParagraph(paragraphLines);
+        }
+
+        private void FlushHelpParagraph(List<string> paragraphLines)
+        {
+            if (paragraphLines == null || paragraphLines.Count == 0)
+            {
+                return;
+            }
+
+            string paragraph = string.Join(" ", paragraphLines.ToArray())
+                .Replace("F6", "{MENU_KEY}")
+                .Replace("Alpha2", "{STATS_KEY}");
+            AddHelpMarkdownLine(paragraph);
+            paragraphLines.Clear();
+        }
+
+        private static bool IsHelpBlockLine(string line)
+        {
+            string value = (line ?? string.Empty).TrimStart();
+            return value.StartsWith("#", StringComparison.Ordinal) ||
+                   value.StartsWith(">", StringComparison.Ordinal) ||
+                   value.StartsWith("![", StringComparison.Ordinal) ||
+                   value.StartsWith("<img", StringComparison.OrdinalIgnoreCase) ||
+                   Regex.IsMatch(value, @"^[-*+]\s+") ||
+                   Regex.IsMatch(value, @"^\d+[.)]\s+") ||
+                   Regex.IsMatch(value, @"^(---+|\*\*\*+|___+)\s*$");
         }
 
         private List<string> SelectHelpReadmeLines(string[] lines)
@@ -1395,10 +1437,6 @@ namespace HKMP.Rounds.Client
             string trimmedLine = line.Trim();
             if (trimmedLine.Length == 0)
             {
-                GameObject spacer = CreateUiObject(_helpContentRoot, "HelpSpacer");
-                LayoutElement spacerLayout = spacer.AddComponent<LayoutElement>();
-                spacerLayout.minHeight = 6f;
-                spacerLayout.preferredHeight = 6f;
                 return;
             }
 
@@ -1410,6 +1448,22 @@ namespace HKMP.Rounds.Client
                 AddHelpImage(
                     imageMatch.Groups["alt"].Value,
                     imageMatch.Groups["source"].Value.Trim());
+                return;
+            }
+
+            Match htmlImageMatch = Regex.Match(
+                trimmedLine,
+                @"^<img\b[^>]*\bsrc\s*=\s*[""'](?<source>[^""']+)[""'][^>]*/?>$",
+                RegexOptions.IgnoreCase);
+            if (htmlImageMatch.Success)
+            {
+                Match altMatch = Regex.Match(
+                    trimmedLine,
+                    @"\balt\s*=\s*[""'](?<alt>[^""']*)[""']",
+                    RegexOptions.IgnoreCase);
+                AddHelpImage(
+                    altMatch.Success ? altMatch.Groups["alt"].Value : string.Empty,
+                    htmlImageMatch.Groups["source"].Value.Trim());
                 return;
             }
 
@@ -1453,69 +1507,82 @@ namespace HKMP.Rounds.Client
                 return;
             }
 
+            MatchCollection markdownLinks = Regex.Matches(
+                trimmedLine,
+                @"\[[^\]]+\]\((?:<(?<source>[^>]+)>|(?<source>[^)\s]+))(?:\s+(?:""[^""]*""|'[^']*'))?\)");
+            if (markdownLinks.Count == 1)
+            {
+                Match markdownLink = Regex.Match(
+                    markdownLinks[0].Value,
+                    @"\((?:<(?<source>[^>]+)>|(?<source>[^)\s]+))");
+                string linkUrl = markdownLink.Success
+                    ? ResolveHelpImageUrl(markdownLink.Groups["source"].Value)
+                    : null;
+                if (!string.IsNullOrWhiteSpace(linkUrl))
+                {
+                    AddHelpText(line, 16, false, linkUrl);
+                    return;
+                }
+            }
+
             AddHelpText(line, 16, false);
         }
 
         private void AddHelpImage(string alt, string imageSource)
         {
-            GameObject imageObject = CreateUiObject(_helpContentRoot, "HelpImage");
-            Image image = imageObject.AddComponent<Image>();
-            image.enabled = false;
-            image.preserveAspect = true;
-            image.raycastTarget = false;
-
-            Text fallbackText = CreateText(
-                imageObject.transform,
-                "HelpImageFallback",
-                string.Empty,
-                13,
-                MutedTextColor);
-            RectTransform fallbackRect = fallbackText.rectTransform;
-            fallbackRect.anchorMin = Vector2.zero;
-            fallbackRect.anchorMax = Vector2.one;
-            fallbackRect.offsetMin = Vector2.zero;
-            fallbackRect.offsetMax = Vector2.zero;
-            fallbackText.alignment = TextAnchor.MiddleCenter;
-            fallbackText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            fallbackText.verticalOverflow = VerticalWrapMode.Overflow;
-            fallbackText.raycastTarget = false;
-            fallbackText.gameObject.SetActive(false);
-
-            LayoutElement imageLayout = imageObject.AddComponent<LayoutElement>();
-            imageLayout.preferredWidth = 360f;
-            imageLayout.preferredHeight = 42f;
-            imageLayout.minHeight = 36f;
-            imageLayout.flexibleWidth = 1f;
-            StartCoroutine(LoadHelpImageRoutine(
-                imageSource, imageObject, image, imageLayout, fallbackText));
-
-            if (!string.IsNullOrWhiteSpace(alt))
+            string imageUrl = ResolveHelpImageUrl(imageSource);
+            if (string.IsNullOrWhiteSpace(imageUrl))
             {
-                AddHelpText(alt, 15, true);
+                AddHelpText(
+                    string.IsNullOrWhiteSpace(alt) ? imageSource : alt + " (" + imageSource + ")",
+                    14,
+                    false);
+                return;
             }
+
+            GameObject imageRoot = CreateUiObject(_helpContentRoot, "HelpImage");
+            RectTransform imageRect = imageRoot.GetComponent<RectTransform>();
+            imageRect.sizeDelta = new Vector2(0f, 180f);
+
+            Image image = imageRoot.AddComponent<Image>();
+            image.color = new Color(0.12f, 0.14f, 0.18f, 1f);
+            image.preserveAspect = true;
+            image.raycastTarget = true;
+
+            Button imageButton = imageRoot.AddComponent<Button>();
+            imageButton.targetGraphic = image;
+            imageButton.transition = Selectable.Transition.ColorTint;
+            ColorBlock imageColors = imageButton.colors;
+            imageColors.normalColor = Color.white;
+            imageColors.highlightedColor = new Color(0.86f, 0.93f, 1f, 1f);
+            imageColors.selectedColor = imageColors.highlightedColor;
+            imageColors.pressedColor = new Color(0.70f, 0.84f, 1f, 1f);
+            imageColors.fadeDuration = 0.08f;
+            imageButton.colors = imageColors;
+            imageButton.onClick.AddListener(delegate { Application.OpenURL(imageUrl); });
+
+            LayoutElement layout = imageRoot.AddComponent<LayoutElement>();
+            layout.minHeight = 100f;
+            layout.preferredHeight = 180f;
+            layout.flexibleWidth = 1f;
+
+            StartCoroutine(DownloadHelpImage(
+                _helpImageRequestId,
+                imageUrl,
+                alt,
+                imageRoot,
+                image,
+                layout));
         }
 
-        private IEnumerator LoadHelpImageRoutine(
-            string imageSource,
-            GameObject imageObject,
+        private IEnumerator DownloadHelpImage(
+            int requestId,
+            string imageUrl,
+            string alt,
+            GameObject imageRoot,
             Image image,
-            LayoutElement imageLayout,
-            Text fallbackText)
+            LayoutElement layout)
         {
-            string imageUrl = ResolveHelpImageUrl(imageSource);
-            if (string.IsNullOrEmpty(imageUrl))
-            {
-                ShowHelpImageFallback(imageObject, imageLayout, fallbackText);
-                yield break;
-            }
-
-            Sprite sprite;
-            if (HelpImageCache.TryGetValue(imageUrl, out sprite) && sprite != null)
-            {
-                ApplyHelpImageSprite(imageObject, image, imageLayout, fallbackText, sprite);
-                yield break;
-            }
-
             WWW request = null;
             try
             {
@@ -1523,137 +1590,196 @@ namespace HKMP.Rounds.Client
             }
             catch (Exception exception)
             {
-                Modding.Logger.Log(
-                    "[HKMP.Rounds] Could not start help image download '" + imageUrl + "': " +
-                    exception.Message);
+                Modding.Logger.LogError("[HKMP.Rounds] Could not start help image download: " + exception.Message);
             }
 
             if (request == null)
             {
-                ShowHelpImageFallback(imageObject, imageLayout, fallbackText);
+                ShowHelpImageFallback(requestId, imageRoot, imageUrl, alt);
                 yield break;
             }
 
+            _helpImageRequests.Add(request);
             yield return request;
+            _helpImageRequests.Remove(request);
+
+            if (requestId != _helpImageRequestId || imageRoot == null)
+            {
+                request.Dispose();
+                yield break;
+            }
+
             string requestError = request.error;
-            byte[] imageBytes = request.bytes;
+            byte[] imageBytes = request.bytes == null ? null : request.bytes.ToArray();
             request.Dispose();
 
-            if (imageObject == null)
+            if (!string.IsNullOrEmpty(requestError) ||
+                imageBytes == null ||
+                imageBytes.Length == 0)
             {
-                yield break;
-            }
-            if (!string.IsNullOrEmpty(requestError) || imageBytes == null || imageBytes.Length == 0)
-            {
-                Modding.Logger.Log(
-                    "[HKMP.Rounds] Could not download help image '" + imageUrl + "': " +
-                    (requestError ?? "The response did not contain image data."));
-                ShowHelpImageFallback(imageObject, imageLayout, fallbackText);
+                ShowHelpImageFallback(requestId, imageRoot, imageUrl, alt);
                 yield break;
             }
 
             Texture2D texture = null;
-            Sprite downloadedSprite = null;
-            Exception imageException = null;
+            string textureError = null;
             try
             {
-                texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                texture = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                 if (!ImageConversion.LoadImage(texture, imageBytes))
                 {
-                    throw new InvalidDataException("The response is not a supported image.");
+                    textureError = "The downloaded image could not be decoded.";
                 }
-
-                texture.name = "HKMP.Rounds.HelpImage." + imageUrl.GetHashCode() + ".Texture";
-                texture.filterMode = FilterMode.Bilinear;
-                texture.wrapMode = TextureWrapMode.Clamp;
-                texture.hideFlags = HideFlags.HideAndDontSave;
-                downloadedSprite = Sprite.Create(
-                    texture,
-                    new Rect(0f, 0f, texture.width, texture.height),
-                    new Vector2(0.5f, 0.5f),
-                    100f);
-                downloadedSprite.name = "HKMP.Rounds.HelpImage." + imageUrl.GetHashCode();
+                else
+                {
+                    texture.filterMode = FilterMode.Trilinear;
+                    texture.wrapMode = TextureWrapMode.Clamp;
+                    texture.anisoLevel = 8;
+                    texture.Apply(true, false);
+                }
             }
             catch (Exception exception)
             {
-                imageException = exception;
+                textureError = exception.Message;
             }
 
-            if (downloadedSprite == null)
+            if (!string.IsNullOrEmpty(textureError))
             {
                 if (texture != null)
                 {
                     Object.Destroy(texture);
                 }
-                Modding.Logger.Log(
-                    "[HKMP.Rounds] Could not create help image '" + imageUrl + "': " +
-                    (imageException != null ? imageException.Message : "Unknown error."));
-                ShowHelpImageFallback(imageObject, imageLayout, fallbackText);
+                Modding.Logger.LogError(
+                    "[HKMP.Rounds] Could not decode help image: " + textureError);
+                ShowHelpImageFallback(requestId, imageRoot, imageUrl, alt);
                 yield break;
             }
 
-            HelpImageCache[imageUrl] = downloadedSprite;
-            ApplyHelpImageSprite(
-                imageObject, image, imageLayout, fallbackText, downloadedSprite);
-        }
-
-        private void ApplyHelpImageSprite(
-            GameObject imageObject,
-            Image image,
-            LayoutElement imageLayout,
-            Text fallbackText,
-            Sprite sprite)
-        {
-            if (imageObject == null || image == null || imageLayout == null || sprite == null)
+            Sprite sprite;
+            try
             {
-                return;
+                sprite = Sprite.Create(
+                    texture,
+                    new Rect(0f, 0f, texture.width, texture.height),
+                    new Vector2(0.5f, 0.5f));
+            }
+            catch (Exception exception)
+            {
+                Object.Destroy(texture);
+                Modding.Logger.LogError("[HKMP.Rounds] Could not create help image sprite: " + exception.Message);
+                ShowHelpImageFallback(requestId, imageRoot, imageUrl, alt);
+                yield break;
             }
 
+            _helpImageTextures.Add(texture);
+            _helpImageSprites.Add(sprite);
             image.sprite = sprite;
-            image.enabled = true;
-            if (fallbackText != null)
-            {
-                fallbackText.gameObject.SetActive(false);
-            }
+            image.color = Color.white;
 
-            imageLayout.preferredHeight = Mathf.Clamp(
-                360f * sprite.rect.height / Mathf.Max(1f, sprite.rect.width),
-                70f,
-                230f);
-            imageLayout.minHeight = 70f;
-            if (_helpContentRoot != null)
+            float availableWidth = _helpScrollRect != null && _helpScrollRect.viewport != null
+                ? _helpScrollRect.viewport.rect.width - 24f
+                : 640f;
+            if (availableWidth <= 0f)
             {
-                Canvas.ForceUpdateCanvases();
-                LayoutRebuilder.ForceRebuildLayoutImmediate(_helpContentRoot);
+                availableWidth = 640f;
             }
+            availableWidth = Mathf.Min(availableWidth, 1200f);
+            float displayHeight = Mathf.Clamp(
+                availableWidth * texture.height / texture.width,
+                80f,
+                960f);
+            layout.minHeight = displayHeight;
+            layout.preferredHeight = displayHeight;
+            imageRoot.GetComponent<RectTransform>().sizeDelta = new Vector2(0f, displayHeight);
+            RefreshHelpImageLayout();
         }
 
         private void ShowHelpImageFallback(
-            GameObject imageObject,
-            LayoutElement imageLayout,
-            Text fallbackText)
+            int requestId,
+            GameObject imageRoot,
+            string imageUrl,
+            string alt)
         {
-            if (imageObject == null)
+            if (requestId != _helpImageRequestId || imageRoot == null)
             {
                 return;
             }
 
-            if (imageLayout != null)
-            {
-                imageLayout.preferredHeight = 42f;
-                imageLayout.minHeight = 36f;
-            }
-            if (fallbackText != null)
-            {
-                fallbackText.text = MarkdownInlineToRichText(
-                    RoundsLocalization.Translate("Image unavailable."));
-                fallbackText.gameObject.SetActive(true);
-            }
+            Object.Destroy(imageRoot);
+            AddHelpUrlLink(imageUrl, alt);
+            RefreshHelpImageLayout();
+        }
+
+        private void RefreshHelpImageLayout()
+        {
+            Canvas.ForceUpdateCanvases();
             if (_helpContentRoot != null)
             {
-                Canvas.ForceUpdateCanvases();
                 LayoutRebuilder.ForceRebuildLayoutImmediate(_helpContentRoot);
             }
+        }
+
+        private void ReleaseHelpImageAssets()
+        {
+            for (int i = 0; i < _helpImageSprites.Count; i++)
+            {
+                if (_helpImageSprites[i] != null)
+                {
+                    Object.Destroy(_helpImageSprites[i]);
+                }
+            }
+            _helpImageSprites.Clear();
+
+            for (int i = 0; i < _helpImageTextures.Count; i++)
+            {
+                if (_helpImageTextures[i] != null)
+                {
+                    Object.Destroy(_helpImageTextures[i]);
+                }
+            }
+            _helpImageTextures.Clear();
+        }
+
+        private void AddHelpUrlLink(string url, string caption)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return;
+            }
+
+            string labelText = string.IsNullOrWhiteSpace(caption)
+                ? url
+                : caption.Trim() + " — " + url;
+            Text label = CreateText(
+                _helpContentRoot,
+                "HelpImageLink",
+                "↗  " + labelText,
+                14,
+                new Color(0.53f, 0.72f, 0.96f, 1f));
+            label.alignment = TextAnchor.MiddleLeft;
+            label.horizontalOverflow = HorizontalWrapMode.Wrap;
+            label.verticalOverflow = VerticalWrapMode.Overflow;
+            label.raycastTarget = true;
+            label.supportRichText = false;
+
+            Button linkButton = label.gameObject.AddComponent<Button>();
+            linkButton.targetGraphic = label;
+            linkButton.transition = Selectable.Transition.ColorTint;
+            ColorBlock colors = linkButton.colors;
+            colors.normalColor = Color.white;
+            colors.highlightedColor = new Color(0.72f, 0.86f, 1f, 1f);
+            colors.selectedColor = colors.highlightedColor;
+            colors.pressedColor = new Color(0.45f, 0.65f, 0.9f, 1f);
+            colors.fadeDuration = 0.08f;
+            linkButton.colors = colors;
+            linkButton.onClick.AddListener(delegate { Application.OpenURL(url); });
+
+            LayoutElement layout = label.gameObject.AddComponent<LayoutElement>();
+            layout.minHeight = 24f;
+            layout.flexibleWidth = 1f;
+            ContentSizeFitter fitter = label.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
         }
 
         private static string ResolveHelpImageUrl(string imageSource)
@@ -1711,7 +1837,11 @@ namespace HKMP.Rounds.Client
             }
         }
 
-        private void AddHelpText(string source, int fontSize, bool bold)
+        private void AddHelpText(
+            string source,
+            int fontSize,
+            bool bold,
+            string clickableUrl = null)
         {
             string value = (source ?? string.Empty)
                 .Replace("F6", "{MENU_KEY}")
@@ -1743,7 +1873,22 @@ namespace HKMP.Rounds.Client
             text.alignment = TextAnchor.MiddleLeft;
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
             text.verticalOverflow = VerticalWrapMode.Overflow;
-            text.raycastTarget = false;
+            text.raycastTarget = !string.IsNullOrWhiteSpace(clickableUrl);
+            if (text.raycastTarget)
+            {
+                Button linkButton = text.gameObject.AddComponent<Button>();
+                linkButton.targetGraphic = text;
+                linkButton.transition = Selectable.Transition.ColorTint;
+                ColorBlock linkColors = linkButton.colors;
+                linkColors.normalColor = Color.white;
+                linkColors.highlightedColor = new Color(0.82f, 0.90f, 1f, 1f);
+                linkColors.selectedColor = linkColors.highlightedColor;
+                linkColors.pressedColor = new Color(0.60f, 0.76f, 0.96f, 1f);
+                linkColors.fadeDuration = 0.08f;
+                linkButton.colors = linkColors;
+                string targetUrl = clickableUrl;
+                linkButton.onClick.AddListener(delegate { Application.OpenURL(targetUrl); });
+            }
             LayoutElement element = text.gameObject.AddComponent<LayoutElement>();
             element.minHeight = fontSize + 9f;
             element.flexibleWidth = 1f;
@@ -2341,6 +2486,7 @@ namespace HKMP.Rounds.Client
                 return;
             }
 
+            _benchOptionsContainer = null;
             CreatePvpModeSelectorRow();
 
             CreateSectionLabel("MAPS");
@@ -2606,6 +2752,7 @@ namespace HKMP.Rounds.Client
                 }
                 else
                 {
+                    _benchOptionsContainer = CreateBenchOptionsGrid();
                     for (int i = 0; i < benchOptions.Count; i++)
                     {
                         CreateBenchOptionRow(benchOptions[i]);
@@ -4135,7 +4282,7 @@ namespace HKMP.Rounds.Client
         private List<BenchLocation> BuildBenchOptions()
         {
             return _knownBenches
-                .Where(location => location != null && location.IsValid)
+                .Where(location => location != null && BenchPolicyController.CanUseBenchLocation(location))
                 .Select(location => location.Copy())
                 .OrderBy(location => location.SceneName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(location => location.MarkerName, StringComparer.OrdinalIgnoreCase)
@@ -4268,25 +4415,79 @@ namespace HKMP.Rounds.Client
             }
         }
 
+        private RectTransform CreateBenchOptionsGrid()
+        {
+            GameObject gridObject = CreateUiObject(_content, "BenchOptionsGrid");
+            RectTransform gridRect = gridObject.GetComponent<RectTransform>();
+
+            float availableWidth = _content != null ? _content.rect.width : 0f;
+            if (availableWidth <= 0f && _windowRect != null)
+            {
+                availableWidth = _windowRect.rect.width - 80f;
+            }
+            if (availableWidth <= 0f)
+            {
+                availableWidth = Screen.width * 0.75f;
+            }
+
+            availableWidth = Mathf.Max(360f, availableWidth - 28f);
+            const float cellSpacing = 8f;
+            int columnCount = Mathf.Clamp(
+                Mathf.FloorToInt((availableWidth + cellSpacing) / 176f),
+                3,
+                5);
+            float cellWidth = Mathf.Max(
+                112f,
+                (availableWidth - (columnCount - 1) * cellSpacing) / columnCount);
+
+            GridLayoutGroup grid = gridObject.AddComponent<GridLayoutGroup>();
+            grid.padding = new RectOffset(0, 0, 2, 2);
+            grid.spacing = new Vector2(cellSpacing, cellSpacing);
+            grid.startCorner = GridLayoutGroup.Corner.UpperLeft;
+            grid.startAxis = GridLayoutGroup.Axis.Horizontal;
+            grid.childAlignment = TextAnchor.UpperLeft;
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = columnCount;
+            grid.cellSize = new Vector2(cellWidth, 46f);
+
+            LayoutElement layout = gridObject.AddComponent<LayoutElement>();
+            layout.flexibleWidth = 1f;
+            ContentSizeFitter fitter = gridObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            return gridRect;
+        }
+
         private void CreateBenchOptionRow(BenchLocation location)
         {
-            if (location == null || !location.IsValid)
+            if (location == null || !BenchPolicyController.CanUseBenchLocation(location))
             {
                 return;
             }
 
             bool selected = IsBenchOptionSelected(_selectedBench, location);
-            string caption = GetShortBenchName(location);
+            string fullCaption = GetShortBenchName(location);
+            Transform parent = _benchOptionsContainer != null ? _benchOptionsContainer : _content;
+            GridLayoutGroup grid = _benchOptionsContainer != null
+                ? _benchOptionsContainer.GetComponent<GridLayoutGroup>()
+                : null;
+            int maxCharacters = grid == null
+                ? 22
+                : Mathf.Max(12, Mathf.FloorToInt((grid.cellSize.x - 18f) / 7.5f));
+            string caption = fullCaption.Length > maxCharacters
+                ? fullCaption.Substring(0, maxCharacters - 1) + "…"
+                : fullCaption;
             string searchText = string.Join(" ", new[]
             {
-                caption,
+                fullCaption,
                 location.SceneName,
                 location.MarkerName,
                 location.BenchName ?? string.Empty
             });
 
             Button button = CreateButton(
-                _content,
+                parent,
                 "BenchOption_" + location.Key.GetHashCode(),
                 caption,
                 delegate
@@ -4309,26 +4510,95 @@ namespace HKMP.Rounds.Client
                     UpdateStatusBar();
                     RebuildRows();
                 },
-                18);
+                14);
+
+            Image background = button.targetGraphic as Image;
+            if (background != null)
+            {
+                background.sprite = RoundedBenchButtonSprite;
+                background.type = Image.Type.Sliced;
+                background.color = Color.white;
+            }
+
+            ColorBlock colors = button.colors;
+            colors.normalColor = selected
+                ? new Color(0.25f, 0.20f, 0.11f, 1f)
+                : ButtonColor;
+            colors.highlightedColor = new Color(0.25f, 0.27f, 0.32f, 1f);
+            colors.selectedColor = colors.highlightedColor;
+            colors.pressedColor = new Color(0.10f, 0.12f, 0.16f, 1f);
+            colors.fadeDuration = 0.08f;
+            button.colors = colors;
+
+            Outline outline = button.gameObject.AddComponent<Outline>();
+            outline.effectColor = new Color(0.86f, 0.67f, 0.30f, 0.95f);
+            outline.effectDistance = new Vector2(1f, -1f);
+            outline.useGraphicAlpha = true;
 
             Text label = button.GetComponentInChildren<Text>();
             if (label != null)
             {
                 label.text = caption;
+                label.fontSize = 14;
                 label.alignment = TextAnchor.MiddleCenter;
-                label.horizontalOverflow = HorizontalWrapMode.Overflow;
+                label.horizontalOverflow = HorizontalWrapMode.Wrap;
                 label.verticalOverflow = VerticalWrapMode.Truncate;
                 label.color = selected ? AccentTextColor : Color.white;
             }
 
-            LayoutElement layout = button.gameObject.AddComponent<LayoutElement>();
-            layout.preferredHeight = 50f;
-            layout.minHeight = 50f;
             _benchOptionRows.Add(new BenchOptionRow
             {
                 Root = button.gameObject,
                 SearchText = searchText
             });
+        }
+
+        private static Sprite RoundedBenchButtonSprite
+        {
+            get
+            {
+                if (_roundedBenchButtonSprite == null)
+                {
+                    const int size = 32;
+                    const float radius = 8f;
+                    float halfSize = size * 0.5f;
+                    Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                    texture.name = "HKMP.Rounds.RoundedBenchButton";
+                    texture.filterMode = FilterMode.Bilinear;
+                    texture.wrapMode = TextureWrapMode.Clamp;
+                    texture.hideFlags = HideFlags.HideAndDontSave;
+
+                    Color32[] pixels = new Color32[size * size];
+                    for (int y = 0; y < size; y++)
+                    {
+                        float qy = Mathf.Abs(y + 0.5f - halfSize) - (halfSize - radius);
+                        for (int x = 0; x < size; x++)
+                        {
+                            float qx = Mathf.Abs(x + 0.5f - halfSize) - (halfSize - radius);
+                            float outsideX = Mathf.Max(qx, 0f);
+                            float outsideY = Mathf.Max(qy, 0f);
+                            float distance = Mathf.Sqrt(outsideX * outsideX + outsideY * outsideY) +
+                                Mathf.Min(Mathf.Max(qx, qy), 0f) - radius;
+                            byte alpha = (byte)Mathf.RoundToInt(
+                                Mathf.Clamp01(0.5f - distance) * 255f);
+                            pixels[y * size + x] = new Color32(255, 255, 255, alpha);
+                        }
+                    }
+
+                    texture.SetPixels32(pixels);
+                    texture.Apply(false, true);
+                    _roundedBenchButtonSprite = Sprite.Create(
+                        texture,
+                        new Rect(0f, 0f, size, size),
+                        new Vector2(0.5f, 0.5f),
+                        100f,
+                        0,
+                        SpriteMeshType.FullRect,
+                        new Vector4(10f, 10f, 10f, 10f));
+                }
+
+                return _roundedBenchButtonSprite;
+            }
         }
 
         private static Sprite BenchSearchIcon
@@ -4838,11 +5108,13 @@ namespace HKMP.Rounds.Client
             }
 
             string previousUiSignature = BuildBenchUiSignature();
+            _knownBenches.RemoveAll(location =>
+                location == null || !BenchPolicyController.CanUseBenchLocation(location));
 
             BenchPolicyController.ApplyServerState(packet);
             _canManageBench = packet.CanManageBench;
-            _hasSharedBench = packet.HasSharedBench;
-            _sharedBenchLocked = packet.SharedBenchLocked;
+            _hasSharedBench = BenchPolicyController.HasSharedBench;
+            _sharedBenchLocked = BenchPolicyController.SharedBenchLocked;
             _sharedBenchScene = _hasSharedBench ? packet.SceneName ?? string.Empty : string.Empty;
             _sharedBenchMarker = _hasSharedBench ? packet.MarkerName ?? string.Empty : string.Empty;
             _sharedBenchMapZone = _hasSharedBench ? packet.MapZone : 0;
@@ -6425,6 +6697,24 @@ namespace HKMP.Rounds.Client
 
         private void OnDestroy()
         {
+            _helpImageRequestId++;
+            for (int i = 0; i < _helpImageRequests.Count; i++)
+            {
+                if (_helpImageRequests[i] != null)
+                {
+                    try
+                    {
+                        _helpImageRequests[i].Dispose();
+                    }
+                    catch (Exception exception)
+                    {
+                        Modding.Logger.LogError("[HKMP.Rounds] Could not release a pending help image request: " + exception.Message);
+                    }
+                }
+            }
+            _helpImageRequests.Clear();
+            ReleaseHelpImageAssets();
+
             UnityEngine.SceneManagement.SceneManager.activeSceneChanged -= OnActiveSceneChanged;
             if (_instance == this)
             {

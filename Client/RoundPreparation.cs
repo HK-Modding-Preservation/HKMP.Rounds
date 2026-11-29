@@ -16,6 +16,7 @@ namespace HKMP.Rounds.Client
     {
         private const int DefaultRoundSoul = 198;
         private const int MantisWallSettleFrames = 8;
+        private const float LocalDeathRecoveryGraceSeconds = 1.5f;
 
         private const string MantisLordsScene =
             "Fungus2_15";
@@ -243,10 +244,16 @@ namespace HKMP.Rounds.Client
             int alivePlayersRemaining,
             bool roundEnded)
         {
-            if (roundId != _roundId)
+            if (roundId != _roundId ||
+                roundEnded ||
+                alivePlayersRemaining <= 0 ||
+                !_localDeathStarted ||
+                _returnToBenchPending)
             {
                 return;
             }
+
+            NotifyRoundEnded(roundId);
         }
 
         public static bool IsReturnToBenchPending
@@ -440,7 +447,13 @@ namespace HKMP.Rounds.Client
             }
 
             if (string.IsNullOrWhiteSpace(data.respawnScene) ||
-                string.IsNullOrWhiteSpace(data.respawnMarkerName))
+                string.IsNullOrWhiteSpace(data.respawnMarkerName) ||
+                !BenchPolicyController.CanUseBenchLocation(new BenchLocation(
+                    data.respawnScene,
+                    data.respawnMarkerName,
+                    (int)data.mapZone,
+                    string.Empty,
+                    PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene))))
             {
                 return;
             }
@@ -823,14 +836,19 @@ namespace HKMP.Rounds.Client
             int generation)
         {
             float readinessDeadline = Time.realtimeSinceStartup + 45f;
+            float deathRecoveryDeadline = Time.realtimeSinceStartup + LocalDeathRecoveryGraceSeconds;
             while (_returnToBenchPending && generation == _roundGeneration &&
                    Time.realtimeSinceStartup < readinessDeadline)
             {
                 HeroController hero = HeroController.instance;
                 PlayerData data = PlayerData.instance;
                 GameManager gameManager = GameManager.instance;
+                bool heroDead = hero != null && hero.cState != null && hero.cState.dead;
+                bool localDeathUnresolved = _localDeathStarted && !_localDeathCompleted;
+                bool allowNativeDeathRecovery = _localDeathStarted &&
+                    Time.realtimeSinceStartup >= deathRecoveryDeadline;
                 if (hero == null || data == null || gameManager == null || gameManager.IsInSceneTransition ||
-                    (hero.cState != null && hero.cState.dead) || (_localDeathStarted && !_localDeathCompleted))
+                    ((heroDead || localDeathUnresolved) && !allowNativeDeathRecovery))
                 {
                     yield return null;
                     continue;
@@ -847,7 +865,8 @@ namespace HKMP.Rounds.Client
             HeroController readyHero = HeroController.instance;
             GameManager readyManager = GameManager.instance;
             if (readyHero == null || PlayerData.instance == null || readyManager == null ||
-                readyManager.IsInSceneTransition || (readyHero.cState != null && readyHero.cState.dead))
+                readyManager.IsInSceneTransition ||
+                ((readyHero.cState != null && readyHero.cState.dead) && !_localDeathStarted))
             {
                 Modding.Logger.LogError("[HKMP.Rounds] The player did not become ready for round-end bench return.");
                 FinishRoundEndBenchReturn();

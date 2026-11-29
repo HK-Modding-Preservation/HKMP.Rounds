@@ -23,9 +23,57 @@ namespace HKMP.Rounds.Client
             internal bool AtBench;
         }
 
+        internal static void IgnoreBenchwarpDeployedBench()
+        {
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; i++)
+            {
+                Type benchwarpType = assemblies[i].GetType("Benchwarp.Benchwarp", false);
+                if (benchwarpType == null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    PropertyInfo localSettingsProperty = benchwarpType.GetProperty(
+                        "LS",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    object localSettings = localSettingsProperty == null
+                        ? null
+                        : localSettingsProperty.GetValue(null, null);
+                    if (localSettings == null)
+                    {
+                        return;
+                    }
+
+                    FieldInfo deployedBenchFlag = localSettings.GetType().GetField(
+                        "atDeployedBench",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (deployedBenchFlag != null && deployedBenchFlag.FieldType == typeof(bool))
+                    {
+                        deployedBenchFlag.SetValue(localSettings, false);
+                    }
+                    else
+                    {
+                        Modding.Logger.LogError(
+                            "[HKMP.Rounds] Benchwarp is loaded, but its deployed-bench state could not be located.");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Modding.Logger.LogError(
+                        "[HKMP.Rounds] Could not disable Benchwarp's deployed-bench respawn override: " + exception);
+                }
+
+                return;
+            }
+        }
+
         public static bool TryGetWarpReady(out string message)
         {
             message = string.Empty;
+            IgnoreBenchwarpDeployedBench();
             if (GameManager.instance == null || PlayerData.instance == null || HeroController.instance == null)
             {
                 message = "The game world is not ready for a bench transition.";
@@ -39,7 +87,10 @@ namespace HKMP.Rounds.Client
         {
             snapshot = null;
             message = string.Empty;
-            if (target == null || !target.IsValid || PlayerData.instance == null)
+            IgnoreBenchwarpDeployedBench();
+            if (target == null || !target.IsValid ||
+                !BenchPolicyController.CanUseBenchLocation(target) ||
+                PlayerData.instance == null)
             {
                 message = "The selected vanilla bench is invalid or the player data is unavailable.";
                 return false;
@@ -67,42 +118,34 @@ namespace HKMP.Rounds.Client
         public static bool TryInvokeWarpToRespawn(out string message)
         {
             message = string.Empty;
+            IgnoreBenchwarpDeployedBench();
             GameManager manager = GameManager.instance;
-            if (manager == null || HeroController.instance == null || PlayerData.instance == null || manager.IsInSceneTransition)
+            PlayerData data = PlayerData.instance;
+            if (manager == null || HeroController.instance == null ||
+                data == null || manager.IsInSceneTransition)
             {
                 message = "The game manager cannot start a respawn transition.";
                 return false;
             }
 
-            bool traceWarp = PhantomMapDiagnostics.ShouldTraceScene();
-            MethodInfo benchwarpMethod = FindBenchwarpMethod("WarpToRespawn", Type.EmptyTypes);
-            if (benchwarpMethod != null)
+            BenchLocation respawnTarget = new BenchLocation(
+                data.respawnScene,
+                data.respawnMarkerName,
+                (int)data.mapZone,
+                string.Empty,
+                PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene));
+            if (!BenchPolicyController.CanUseBenchLocation(respawnTarget))
             {
-                if (traceWarp)
-                {
-                    PhantomMapDiagnostics.Record("benchwarp.invoke-respawn", "Provider=Benchwarp Method=" + benchwarpMethod.DeclaringType.FullName + "." + benchwarpMethod.Name, true);
-                }
-                try
-                {
-                    benchwarpMethod.Invoke(null, null);
-                    if (traceWarp)
-                    {
-                        PhantomMapDiagnostics.Record("benchwarp.invoke-respawn.result", "Provider=Benchwarp Result=Started");
-                    }
-                    return true;
-                }
-                catch (Exception exception)
-                {
-                    if (traceWarp)
-                    {
-                        PhantomMapDiagnostics.Record("benchwarp.invoke-respawn.failed", "Provider=Benchwarp Exception=" + Unwrap(exception), true);
-                    }
-                    Debug.LogWarning("[HKMP.Rounds] Benchwarp respawn entry point failed; using the native respawn path: " + Unwrap(exception).Message);
-                }
+                message = "The current respawn destination is not an allowed native bench.";
+                return false;
             }
-            else if (traceWarp)
+
+            if (PhantomMapDiagnostics.ShouldTraceScene())
             {
-                PhantomMapDiagnostics.Record("benchwarp.invoke-respawn", "Provider=Native Reason=BenchwarpNotInstalled");
+                PhantomMapDiagnostics.Record(
+                    "rounds.native-respawn",
+                    "Provider=Native",
+                    true);
             }
 
             manager.StartCoroutine(NativeRespawn());
@@ -112,6 +155,7 @@ namespace HKMP.Rounds.Client
         public static bool TryChangeToScene(string sceneName, string gateName, float delay, out string message)
         {
             message = string.Empty;
+            IgnoreBenchwarpDeployedBench();
             if (string.IsNullOrWhiteSpace(sceneName))
             {
                 message = "The destination scene is empty.";
@@ -125,35 +169,13 @@ namespace HKMP.Rounds.Client
                 return false;
             }
 
-            bool traceTransition = PhantomMapDiagnostics.ShouldTraceScene(sceneName);
-            MethodInfo benchwarpMethod = FindBenchwarpMethod("ChangeToScene", new[] { typeof(string), typeof(string), typeof(float) });
-            if (benchwarpMethod != null)
+            if (PhantomMapDiagnostics.ShouldTraceScene(sceneName))
             {
-                if (traceTransition)
-                {
-                    PhantomMapDiagnostics.Record("benchwarp.change-scene", "Provider=Benchwarp Target=" + sceneName + " Gate=" + gateName + " Delay=" + delay.ToString("F3"), true);
-                }
-                try
-                {
-                    benchwarpMethod.Invoke(null, new object[] { sceneName, string.IsNullOrWhiteSpace(gateName) ? "door" : gateName, delay });
-                    if (traceTransition)
-                    {
-                        PhantomMapDiagnostics.Record("benchwarp.change-scene.result", "Provider=Benchwarp Result=Started Target=" + sceneName);
-                    }
-                    return true;
-                }
-                catch (Exception exception)
-                {
-                    if (traceTransition)
-                    {
-                        PhantomMapDiagnostics.Record("benchwarp.change-scene.failed", "Provider=Benchwarp Target=" + sceneName + " Exception=" + Unwrap(exception), true);
-                    }
-                    Debug.LogWarning("[HKMP.Rounds] Benchwarp scene transition entry point failed; using the native transition path: " + Unwrap(exception).Message);
-                }
-            }
-            else if (traceTransition)
-            {
-                PhantomMapDiagnostics.Record("benchwarp.change-scene", "Provider=Native Target=" + sceneName + " Gate=" + gateName + " Reason=BenchwarpNotInstalled", true);
+                PhantomMapDiagnostics.Record(
+                    "rounds.native-scene-transition",
+                    "Provider=Native Target=" + sceneName + " Gate=" + gateName +
+                    " Delay=" + delay.ToString("F3"),
+                    true);
             }
 
             return TryBeginNativeSceneTransition(sceneName, gateName, delay, out message);
@@ -178,21 +200,6 @@ namespace HKMP.Rounds.Client
             }
         }
 
-        private static MethodInfo FindBenchwarpMethod(string name, Type[] parameters)
-        {
-            try
-            {
-                Assembly assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(candidate =>
-                    candidate != null && string.Equals(candidate.GetName().Name, "Benchwarp", StringComparison.OrdinalIgnoreCase));
-                Type type = assembly == null ? null : assembly.GetType("Benchwarp.ChangeScene", false);
-                return type == null ? null : type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, parameters, null);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         private static bool TryBeginNativeSceneTransition(string sceneName, string gateName, float delay, out string message)
         {
             message = string.Empty;
@@ -207,7 +214,7 @@ namespace HKMP.Rounds.Client
             {
                 if (PhantomMapDiagnostics.ShouldTraceScene(sceneName))
                 {
-                    PhantomMapDiagnostics.Record("benchwarp.native-scene-transition.begin",
+                    PhantomMapDiagnostics.Record("rounds.native-scene-transition.begin",
                         "Target=" + sceneName + " Gate=" + gateName + " Delay=" + delay.ToString("F3"), true);
                 }
                 if (UIManager.instance != null)
@@ -250,7 +257,7 @@ namespace HKMP.Rounds.Client
 
                 if (PhantomMapDiagnostics.ShouldTraceScene(sceneName))
                 {
-                    PhantomMapDiagnostics.Record("benchwarp.native-scene-transition.invoke",
+                    PhantomMapDiagnostics.Record("rounds.native-scene-transition.invoke",
                         "Target=" + sceneName + " Gate=" + gateName + " LeaveDirection=" + GetGatePosition(gateName));
                 }
                 manager.BeginSceneTransition(new RoundsSceneLoadInfo
@@ -269,7 +276,7 @@ namespace HKMP.Rounds.Client
             }
             catch (Exception exception)
             {
-                message = Unwrap(exception).Message;
+                message = exception.Message;
                 return false;
             }
         }
@@ -361,13 +368,5 @@ namespace HKMP.Rounds.Client
             TimeController.GenericTimeScale = 1f;
         }
 
-        private static Exception Unwrap(Exception exception)
-        {
-            while (exception is TargetInvocationException invocation && invocation.InnerException != null)
-            {
-                exception = invocation.InnerException;
-            }
-            return exception;
-        }
     }
 }

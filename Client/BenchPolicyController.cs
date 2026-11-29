@@ -146,7 +146,13 @@ namespace HKMP.Rounds.Client
             PlayerData data = PlayerData.instance;
             if (data == null || !data.atBench || data.respawnType != 1 ||
                 string.IsNullOrWhiteSpace(data.respawnScene) ||
-                string.IsNullOrWhiteSpace(data.respawnMarkerName))
+                string.IsNullOrWhiteSpace(data.respawnMarkerName) ||
+                !CanUseBenchLocation(new BenchLocation(
+                    data.respawnScene,
+                    data.respawnMarkerName,
+                    (int)data.mapZone,
+                    string.Empty,
+                    PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene))))
             {
                 return;
             }
@@ -180,6 +186,7 @@ namespace HKMP.Rounds.Client
 
         private void OnBeforePlayerDead()
         {
+            BenchwarpIntegration.IgnoreBenchwarpDeployedBench();
             PlayerData data = PlayerData.instance;
             if (data == null)
             {
@@ -188,7 +195,13 @@ namespace HKMP.Rounds.Client
 
             if (data.atBench && data.respawnType == 1 &&
                 !string.IsNullOrWhiteSpace(data.respawnScene) &&
-                !string.IsNullOrWhiteSpace(data.respawnMarkerName))
+                !string.IsNullOrWhiteSpace(data.respawnMarkerName) &&
+                CanUseBenchLocation(new BenchLocation(
+                    data.respawnScene,
+                    data.respawnMarkerName,
+                    (int)data.mapZone,
+                    string.Empty,
+                    PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene))))
             {
                 ClientPreferencesStore.RememberLastRealBench(
                     data.respawnScene,
@@ -262,11 +275,17 @@ namespace HKMP.Rounds.Client
 
             bool receivedSharedBench = packet.HasSharedBench &&
                 !string.IsNullOrWhiteSpace(packet.SceneName) &&
-                !string.IsNullOrWhiteSpace(packet.MarkerName);
+                !string.IsNullOrWhiteSpace(packet.MarkerName) &&
+                CanUseBenchLocation(new BenchLocation(
+                    packet.SceneName,
+                    packet.MarkerName,
+                    packet.MapZone,
+                    string.Empty,
+                    Math.Max(0, packet.PhantomMapId)));
             _hasServerState = true;
             _canManageSharedBench = packet.CanManageBench;
             _hasSharedBench = receivedSharedBench;
-            _sharedBenchLocked = packet.SharedBenchLocked;
+            _sharedBenchLocked = receivedSharedBench && packet.SharedBenchLocked;
             _sharedBenchScene = _hasSharedBench ? packet.SceneName.Trim() : string.Empty;
             _sharedBenchMarker = _hasSharedBench ? packet.MarkerName.Trim() : string.Empty;
             _sharedBenchMapZone = _hasSharedBench ? packet.MapZone : 0;
@@ -297,7 +316,9 @@ namespace HKMP.Rounds.Client
 
         public static bool CanUseBenchLocation(BenchLocation location)
         {
-            return location != null && location.IsValid;
+            return location != null &&
+                   location.IsValid &&
+                   !BenchCatalogScanner.IsExcludedBenchLocation(location);
         }
 
         public static bool TryResolveWarpTarget(
@@ -336,7 +357,7 @@ namespace HKMP.Rounds.Client
             }
 
             BenchLocation personal;
-            if (ClientPreferencesStore.TryGetPersonalBench(out personal))
+            if (ClientPreferencesStore.TryGetPersonalBench(out personal) && CanUseBenchLocation(personal))
             {
                 target = personal;
                 exactSelection = true;
@@ -354,7 +375,8 @@ namespace HKMP.Rounds.Client
             string markerName;
             int mapZone;
             int phantomMapId;
-            if (ClientPreferencesStore.TryGetLastRealBench(out sceneName, out markerName, out mapZone, out phantomMapId))
+            if (ClientPreferencesStore.TryGetLastRealBench(out sceneName, out markerName, out mapZone, out phantomMapId) &&
+                CanUseBenchLocation(new BenchLocation(sceneName, markerName, mapZone, "Last real bench", phantomMapId)))
             {
                 target = new BenchLocation(sceneName, markerName, mapZone, "Last real bench", phantomMapId);
                 return ValidateWarpTarget(target, out message);
@@ -363,7 +385,13 @@ namespace HKMP.Rounds.Client
             PlayerData data = PlayerData.instance;
             if (data != null && data.respawnType == 1 &&
                 !string.IsNullOrWhiteSpace(data.respawnScene) &&
-                !string.IsNullOrWhiteSpace(data.respawnMarkerName))
+                !string.IsNullOrWhiteSpace(data.respawnMarkerName) &&
+                CanUseBenchLocation(new BenchLocation(
+                    data.respawnScene,
+                    data.respawnMarkerName,
+                    (int)data.mapZone,
+                    "Current respawn bench",
+                    PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene))))
             {
                 target = new BenchLocation(
                     data.respawnScene,
@@ -401,6 +429,7 @@ namespace HKMP.Rounds.Client
 
         public static void RestoreLastRealRespawn(bool captureCurrent = true)
         {
+            BenchwarpIntegration.IgnoreBenchwarpDeployedBench();
             PlayerData data = PlayerData.instance;
             if (data == null)
             {
@@ -409,7 +438,13 @@ namespace HKMP.Rounds.Client
 
             bool currentRespawnIsValid = data.respawnType == 1 &&
                 !string.IsNullOrWhiteSpace(data.respawnScene) &&
-                !string.IsNullOrWhiteSpace(data.respawnMarkerName);
+                !string.IsNullOrWhiteSpace(data.respawnMarkerName) &&
+                CanUseBenchLocation(new BenchLocation(
+                    data.respawnScene,
+                    data.respawnMarkerName,
+                    (int)data.mapZone,
+                    string.Empty,
+                    PhantomMapClientController.GetPhantomMapIdForScene(data.respawnScene)));
 
             string sceneName;
             string markerName;
@@ -420,6 +455,15 @@ namespace HKMP.Rounds.Client
                 out markerName,
                 out mapZone,
                 out phantomMapId);
+            if (hasSavedLastRealBench)
+            {
+                hasSavedLastRealBench = CanUseBenchLocation(new BenchLocation(
+                    sceneName,
+                    markerName,
+                    mapZone,
+                    "Last real bench",
+                    phantomMapId));
+            }
 
             if (captureCurrent && currentRespawnIsValid && (data.atBench || !hasSavedLastRealBench))
             {

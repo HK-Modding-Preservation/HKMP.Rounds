@@ -165,6 +165,7 @@ namespace HKMP.Rounds.Client
                 RespawnMarker marker = sourceMarkers[i];
                 if (marker != null && marker.gameObject != null && marker.gameObject.activeInHierarchy &&
                     marker.gameObject.scene.handle == sourceScene.handle &&
+                    !IsExcludedBenchMarker(marker) &&
                     string.Equals(marker.gameObject.name, location.MarkerName, StringComparison.OrdinalIgnoreCase))
                 {
                     position = marker.transform.position;
@@ -184,19 +185,22 @@ namespace HKMP.Rounds.Client
             }
 
             RespawnMarker direct = fsm.GetComponent<RespawnMarker>();
-            if (direct != null)
+            if (direct != null && !IsExcludedBenchMarker(direct))
             {
                 return direct;
             }
 
-            RespawnMarker child = fsm.GetComponentInChildren<RespawnMarker>(true);
-            if (child != null)
+            RespawnMarker[] childMarkers = fsm.GetComponentsInChildren<RespawnMarker>(true);
+            for (int i = 0; i < childMarkers.Length; i++)
             {
-                return child;
+                if (childMarkers[i] != null && !IsExcludedBenchMarker(childMarkers[i]))
+                {
+                    return childMarkers[i];
+                }
             }
 
             RespawnMarker parent = fsm.GetComponentInParent<RespawnMarker>();
-            if (parent != null)
+            if (parent != null && !IsExcludedBenchMarker(parent))
             {
                 return parent;
             }
@@ -211,7 +215,8 @@ namespace HKMP.Rounds.Client
             {
                 RespawnMarker marker = markers[i];
                 if (marker == null || marker.gameObject == null ||
-                    marker.gameObject.scene.handle != fsmSceneHandle)
+                    marker.gameObject.scene.handle != fsmSceneHandle ||
+                    IsExcludedBenchMarker(marker))
                 {
                     continue;
                 }
@@ -277,7 +282,7 @@ namespace HKMP.Rounds.Client
 
                 RespawnMarker marker = FindAssociatedMarker(fsm);
                 if (marker != null && marker.gameObject != null && marker.gameObject.activeInHierarchy &&
-                    marker.gameObject.scene.handle == sourceScene.handle && !result.Contains(marker))
+                    marker.gameObject.scene.handle == sourceScene.handle && IsBenchMarker(marker) && !result.Contains(marker))
                 {
                     result.Add(marker);
                 }
@@ -287,8 +292,67 @@ namespace HKMP.Rounds.Client
         }
 
 
+        internal static bool IsExcludedBenchMarkerName(string markerName)
+        {
+            return string.Equals(
+                markerName,
+                "DeployedBench",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsExcludedBenchMarker(RespawnMarker marker)
+        {
+            for (Transform current = marker == null ? null : marker.transform;
+                 current != null;
+                 current = current.parent)
+            {
+                if (IsExcludedBenchMarkerName(current.name))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool IsExcludedBenchLocation(BenchLocation location)
+        {
+            if (location == null || IsExcludedBenchMarkerName(location.MarkerName))
+            {
+                return true;
+            }
+
+            UnityEngine.SceneManagement.Scene activeScene =
+                UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+            if (!activeScene.IsValid() || !activeScene.isLoaded ||
+                !string.Equals(activeScene.name, location.SceneName, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            RespawnMarker[] markers = Object.FindObjectsOfType<RespawnMarker>();
+            for (int i = 0; i < markers.Length; i++)
+            {
+                RespawnMarker marker = markers[i];
+                if (marker != null && marker.gameObject != null &&
+                    marker.gameObject.scene.handle == activeScene.handle &&
+                    string.Equals(marker.gameObject.name, location.MarkerName, StringComparison.OrdinalIgnoreCase) &&
+                    IsExcludedBenchMarker(marker))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static bool IsBenchMarker(RespawnMarker marker)
         {
+            if (marker == null || marker.gameObject == null || IsExcludedBenchMarker(marker))
+            {
+                return false;
+            }
+
             string name = marker.gameObject.name ?? string.Empty;
             if (name.IndexOf("bench", StringComparison.OrdinalIgnoreCase) >= 0)
             {
@@ -356,7 +420,8 @@ namespace HKMP.Rounds.Client
 
         private static void Add(IDictionary<string, BenchLocation> result, BenchLocation location)
         {
-            if (result == null || location == null || !location.IsValid)
+            if (result == null || location == null ||
+                !BenchPolicyController.CanUseBenchLocation(location))
             {
                 return;
             }

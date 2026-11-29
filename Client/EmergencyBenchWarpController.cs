@@ -160,9 +160,9 @@ namespace HKMP.Rounds.Client
         private static bool StartWarp(BenchLocation target, bool cancelPendingPhantomWarps, out string message)
         {
             message = string.Empty;
-            if (target == null || !target.IsValid)
+            if (target == null || !BenchPolicyController.CanUseBenchLocation(target))
             {
-                message = "The selected bench is invalid.";
+                message = "The selected bench is invalid or excluded by the bench policy.";
                 return false;
             }
 

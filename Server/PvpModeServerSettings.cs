@@ -17,6 +17,7 @@ namespace HKMP.Rounds.Server
 
         private sealed class DamageSnapshot
         {
+            public bool TeamsEnabled;
             public bool IsPvpEnabled;
             public bool IsBodyDamageEnabled;
             public byte NailDamage;
@@ -103,7 +104,9 @@ namespace HKMP.Rounds.Server
 
             try
             {
+                bool teamsEnabled = settings.TeamsEnabled;
                 ApplySnapshot(settings, _activeInstance._baseSnapshot);
+                settings.TeamsEnabled = teamsEnabled;
                 return true;
             }
             catch (Exception exception)
@@ -161,6 +164,7 @@ namespace HKMP.Rounds.Server
             ApplySnapshot(desiredSettings, currentSnapshot);
 
             ApplySnapshot(desiredSettings, _baseSnapshot);
+            desiredSettings.TeamsEnabled = currentSnapshot.TeamsEnabled;
             bool blockPvp = _disablePvpBeforeRound && !_roundActive;
             desiredSettings.IsPvpEnabled = !blockPvp;
             desiredSettings.IsBodyDamageEnabled = false;
@@ -226,6 +230,7 @@ namespace HKMP.Rounds.Server
         {
             return new DamageSnapshot
             {
+                TeamsEnabled = settings.TeamsEnabled,
                 IsPvpEnabled = settings.IsPvpEnabled,
                 IsBodyDamageEnabled = settings.IsBodyDamageEnabled,
                 NailDamage = settings.NailDamage,
@@ -253,6 +258,7 @@ namespace HKMP.Rounds.Server
                 return;
             }
 
+            settings.TeamsEnabled = snapshot.TeamsEnabled;
             settings.IsPvpEnabled = snapshot.IsPvpEnabled;
             settings.IsBodyDamageEnabled = snapshot.IsBodyDamageEnabled;
             settings.NailDamage = snapshot.NailDamage;

@@ -33,6 +33,11 @@ namespace HKMP.Rounds
 
     public sealed class HKMPRounds : Mod, IGlobalSettings<HKMPRoundsMenuSettings>, ICustomMenuMod
     {
+        public HKMPRounds()
+            : base("HKMP.Rounds")
+        {
+        }
+
         internal static GlobalSettingsStore GlobalSettings { get; private set; }
         internal static Dictionary<string, Dictionary<string, GameObject>> PreloadedObjects { get; private set; }
         internal static HKMPRoundsMenuSettings MenuSettings { get; private set; } = new HKMPRoundsMenuSettings();
